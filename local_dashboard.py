@@ -53,8 +53,8 @@ if __name__ == "__main__":
         )
         os.environ["ALERT_TOPIC"] = boto3.client("sns").create_topic(Name="demo-alerts")["TopicArn"]
         now = datetime.now(timezone.utc)
-        feed = [["time_tag", "Kp"]] + [[(now - timedelta(hours=index)).isoformat(), value]
-                                       for index, value in enumerate(("5.33", "4.00", "3.33", "2.67"))]
+        feed = [{"time_tag": (now - timedelta(hours=index)).isoformat(), "Kp": value}
+                for index, value in enumerate(("5.33", "4.00", "3.33", "2.67"))]
         with patch.dict(os.environ, {"NASA_API_KEY": ""}), patch.object(weather, "fetch_json", return_value=feed):
             weather.ingest({}, None)
         with HTTPServer(("127.0.0.1", 3001), Dashboard) as server:

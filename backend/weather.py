@@ -39,10 +39,16 @@ def normalize(time_text, value, source):
 
 
 def observations(noaa, nasa):
-    heading, *rows = noaa
-    stamp, kp = heading.index("time_tag"), heading.index("Kp")
-    for row in rows:
-        yield normalize(row[stamp], row[kp], "NOAA")
+    if not isinstance(noaa, list):
+        raise ValueError("Expected a list of NOAA observations")
+    if noaa and isinstance(noaa[0], list):
+        heading, *rows = noaa
+        stamp, kp = heading.index("time_tag"), heading.index("Kp")
+        for row in rows:
+            yield normalize(row[stamp], row[kp], "NOAA")
+    else:
+        for row in noaa:
+            yield normalize(row["time_tag"], row["Kp"], "NOAA")
     for storm in nasa:
         for sample in storm.get("allKpIndex", []):
             yield normalize(sample["observedTime"], sample["kpIndex"], "NASA")

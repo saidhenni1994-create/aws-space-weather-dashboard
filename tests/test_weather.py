@@ -16,6 +16,11 @@ class ParserTests(unittest.TestCase):
             with self.subTest(reading=reading), self.assertRaises(ValueError):
                 normalize("2026-12-07T00:00:00Z", reading, "NOAA")
 
+    def test_live_noaa_object_format_and_empty_feed(self):
+        items = list(observations([{"time_tag": "2026-12-07T00:00:00", "Kp": 3.33}], []))
+        self.assertEqual(str(items[0]["kp"]), "3.33")
+        self.assertEqual(list(observations([], [])), [])
+
     def test_source_formats(self):
         items = list(observations([["time_tag", "Kp"], ["2026-12-07 00:00:00", "2"]],
                                   [{"allKpIndex": [{"observedTime": "2026-12-07T00:00:00Z", "kpIndex": 5}]}]))
