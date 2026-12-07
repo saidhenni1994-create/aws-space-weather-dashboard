@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Reference serverless pipeline for space weather observations.
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: backend/
+    Timeout: 25
+    Environment:
+      Variables:
+        WEATHER_TABLE: !Ref Observations
+Resources:
+  Observations:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: kind
+          AttributeType: S
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: kind
+          KeyType: HASH
+        - AttributeName: id
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+  Alerts:
+    Type: AWS::SNS::Topic
+  WeatherApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+  Collect:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: weather.ingest
+      Environment:
+        Variables:
+          ALERT_TOPIC: !Ref Alerts
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt Observations.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref Alerts
+      Events:
+        Poll:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+  Read:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: weather.latest
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Observations.Arn
+      Events:
+        List:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WeatherApi
+            Path: /observations
+            Method: GET
