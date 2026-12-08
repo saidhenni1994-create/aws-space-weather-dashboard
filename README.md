@@ -1,6 +1,6 @@
 # AWS Space Weather Dashboard
 
-A Python dashboard for planetary Kp readings with S3 archival, CloudWatch telemetry, and a durable alert outbox. The local demo uses synthetic NOAA-format observations and Moto. The SAM template is an **undeployed AWS reference architecture**. Local tests and screenshots require no AWS credentials or cloud resources.
+A Python dashboard for planetary Kp and NOAA solar wind plasma readings with S3 archival, CloudWatch telemetry, and a durable alert outbox. The local demo uses synthetic NOAA-format observations and Moto. The SAM template is an **undeployed AWS reference architecture**. Local tests and screenshots require no AWS credentials or cloud resources.
 
 ![Desktop view of the local dashboard with Kp readings, archived object count, and metric series count](docs/dashboard-desktop.png)
 
@@ -23,7 +23,7 @@ AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true python -m unittest d
 python local_dashboard.py
 ```
 
-Open http://127.0.0.1:3001/ for the dashboard or http://127.0.0.1:3001/observations for JSON. The demo seeds four synthetic readings, archives them, publishes one storm alert to a simulated FIFO queue, and displays counts obtained from the mock service APIs. All local state resets on exit. GitHub Actions runs the same tests in Moto.
+Open http://127.0.0.1:3001/ for the dashboard or http://127.0.0.1:3001/observations for JSON. The demo seeds four synthetic Kp readings and three solar wind samples, archives them, publishes one storm alert to a simulated FIFO queue, and displays counts obtained from the mock service APIs. All local state resets on exit. GitHub Actions runs the same tests in Moto.
 
 ## Architecture
 
@@ -32,6 +32,9 @@ flowchart LR
   Scheduler[EventBridge schedules] --> Collect[Ingestion Lambda]
   Scheduler --> Dispatch[Alert dispatcher Lambda]
   NOAA --> Collect
+  NOAA --> Wind[Solar wind collector]
+  Wind --> Archive
+  Wind --> DB
   NASA[NASA DONKI optional] --> Collect
   Collect --> Archive[Private S3 archive]
   Collect -->|Atomic reading and outbox write| DB[(DynamoDB)]
@@ -52,7 +55,7 @@ flowchart LR
 | Monitoring | Structured logs and Boto3 metric writes against Moto, including error metrics | CloudWatch dashboard and alarms, with namespace-scoped write permissions |
 | Alerts | Atomic outbox, conditional leases, exponential backoff, and FIFO publish and receive through Moto | Independent dispatcher schedule, SNS FIFO topic, FIFO SQS subscription and subscription dead-letter queue |
 
-The sample covers Kp. Solar wind ingestion remains outside this implementation. The reference alarms have no notification actions configured. The alert queue is the delivery endpoint and has no downstream consumer configured.
+The separate NOAA real-time solar wind collector selects valid samples from the active spacecraft. It stores speed, density and temperature under their own observation type and archive prefix. It never creates storm alerts. The local demo exercises both collectors with synthetic fixtures, and `/solar-wind` serves the plasma JSON. The reference alarms have no notification actions configured. The alert queue is the delivery endpoint and has no downstream consumer configured.
 
 ## Retention and delivery semantics
 

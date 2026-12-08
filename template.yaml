@@ -118,6 +118,32 @@ Resources:
           Type: Schedule
           Properties:
             Schedule: rate(15 minutes)
+  CollectSolarWind:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: weather.ingest_solar_wind
+      Environment:
+        Variables:
+          ARCHIVE_BUCKET: !Ref Archive
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt Observations.Arn
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${Archive.Arn}/observations/*'
+            - Effect: Allow
+              Action: cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: SpaceWeather
+      Events:
+        Poll:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
   Dispatch:
     Type: AWS::Serverless::Function
     Properties:
@@ -242,4 +268,20 @@ Resources:
           Properties:
             ApiId: !Ref WeatherApi
             Path: /observations
+            Method: GET
+  ReadSolarWind:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: weather.latest_solar_wind
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Observations.Arn
+      Events:
+        List:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WeatherApi
+            Path: /solar-wind
             Method: GET

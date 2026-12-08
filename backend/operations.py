@@ -51,11 +51,12 @@ def monitored(operation):
 
 def archive_observation(item):
     """Archive the first normalized value for each source and timestamp."""
-    key = f'observations/{item["source"]}/{item["observed_at"][:10]}/{item["observed_at"]}.json'
+    prefix = "observations" if item["kind"] == "kp" else "observations/solar-wind"
+    key = f'{prefix}/{item["source"]}/{item["observed_at"][:10]}/{item["observed_at"]}.json'
     try:
         boto3.client("s3").put_object(
             Bucket=os.environ["ARCHIVE_BUCKET"], Key=key,
-            Body=json.dumps({**item, "kp": str(item["kp"])}, sort_keys=True).encode(),
+            Body=json.dumps(item, default=str, sort_keys=True).encode(),
             ContentType="application/json", ServerSideEncryption="AES256", IfNoneMatch="*",
         )
     except ClientError as exc:
@@ -66,7 +67,7 @@ def archive_observation(item):
 def persist_observation(table, item):
     """Commit the reading and its alert together using a DynamoDB transaction."""
     entries = [item]
-    if item["kp"] >= 5:
+    if item["kind"] == "kp" and item["kp"] >= 5:
         entries.append({
             "kind": "alert", "id": item["id"], "attempts": 0, "due_at": 0,
             "message": f'{item["source"]} Kp {item["kp"]} at {item["observed_at"]}',

@@ -15,12 +15,14 @@ except ImportError:  # Lambda loads weather as a top-level module.
 
 NOAA = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
 NASA = "https://api.nasa.gov/DONKI/GST"
+SOLAR_WIND = "https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json"
 
 
 def fetch_json(url):
+    limit = 8_000_000 if url == SOLAR_WIND else 2_000_000
     with urlopen(url, timeout=8) as response:
-        content = response.read(2_000_001)
-    if len(content) > 2_000_000:
+        content = response.read(limit + 1)
+    if len(content) > limit:
         raise ValueError("Upstream payload exceeded size limit")
     return json.loads(content)
 
@@ -72,15 +74,59 @@ def ingest(event, context):
     return metrics
 
 
+def parse_solar_wind(feed):
+    """Read NOAA plasma rows, ignoring missing or invalid sample values."""
+    if not isinstance(feed, list):
+        raise ValueError("Expected a list of plasma records")
+    for sample in feed:
+        if not isinstance(sample, dict) or sample.get("active") is not True:
+            continue
+        try:
+            when = datetime.fromisoformat(sample["time_tag"].replace("Z", "+00:00"))
+            when = when.replace(tzinfo=when.tzinfo or timezone.utc).astimezone(timezone.utc)
+            values = {field: Decimal(str(sample["proton_" + field])) for field in ("speed", "density", "temperature")}
+            if not all(value.is_finite() and value >= 0 for value in values.values()):
+                continue
+        except (TypeError, KeyError, AttributeError, ValueError, InvalidOperation):
+            continue
+        stamp = when.isoformat(timespec="seconds")
+        yield {"kind": "solar_wind", "id": f"{stamp}#NOAA", "observed_at": stamp, "source": "NOAA",
+               "expires_at": int(when.timestamp()) + 7 * 86400,
+               "speed_km_s": values["speed"], "density_cm3": values["density"],
+               "temperature_k": values["temperature"]}
+
+
+@monitored("SolarWind")
+def ingest_solar_wind(event, context):
+    db = boto3.resource("dynamodb").Table(os.environ["WEATHER_TABLE"])
+    items = sorted(parse_solar_wind(fetch_json(SOLAR_WIND)), key=lambda item: item["id"])[-50:]
+    metrics = {"ObservationsWritten": 0, "ObservationsProcessed": 0}
+    now = datetime.now(timezone.utc).timestamp()
+    for item in items:
+        if item["expires_at"] > now:
+            archive_observation(item)
+            metrics["ObservationsProcessed"] += 1
+            metrics["ObservationsWritten"] += persist_observation(db, item)
+    return metrics
+
+
 def latest(event, context):
+    return latest_kind("kp")
+
+
+def latest_solar_wind(event, context):
+    return latest_kind("solar_wind")
+
+
+def latest_kind(kind):
     table = boto3.resource("dynamodb").Table(os.environ["WEATHER_TABLE"])
     cutoff = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 7 * 86400, timezone.utc)
     result = table.query(
-        KeyConditionExpression=Key("kind").eq("kp") & Key("id").gt(cutoff.isoformat(timespec="seconds") + "~"),
+        KeyConditionExpression=Key("kind").eq(kind) & Key("id").gt(cutoff.isoformat(timespec="seconds") + "~"),
         ScanIndexForward=False,
         Limit=20,
     )
-    items = [{**item, "kp": float(item["kp"]), "expires_at": int(item["expires_at"])}
-             for item in result["Items"]]
+    items = [{key: (int(value) if key == "expires_at" else float(value)) if isinstance(value, Decimal) else value
+              for key, value in item.items()} for item in result["Items"]]
     return {"statusCode": 200, "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
             "body": json.dumps(items)}

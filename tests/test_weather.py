@@ -84,6 +84,22 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(dispatch({}, None)["AlertsPublished"], 1)
                 self.assertEqual(publish.call_args_list[0], publish.call_args_list[1])
 
+    def test_solar_wind_validates_samples_archives_and_never_creates_alerts(self):
+        from backend.weather import ingest_solar_wind, latest_solar_wind
+        valid = {"time_tag": self.now, "active": True, "proton_density": "4.9",
+                 "proton_speed": "520", "proton_temperature": "56000"}
+        feed = [valid, {**valid, "proton_density": None}, {**valid, "active": False}]
+        with patch("backend.weather.fetch_json", return_value=feed):
+            self.assertEqual(ingest_solar_wind({}, None)["ObservationsWritten"], 1)
+            self.assertEqual(ingest_solar_wind({}, None)["ObservationsWritten"], 0)
+        row = json.loads(latest_solar_wind({}, None)["body"])[0]
+        self.assertEqual((row["speed_km_s"], row["density_cm3"], row["temperature_k"]), (520, 4.9, 56000))
+        self.assertEqual(json.loads(latest({}, None)["body"]), [])
+        self.assertEqual(dispatch({}, None)["DueAlerts"], 0)
+        archived = boto3.client("s3").list_objects_v2(Bucket=os.environ["ARCHIVE_BUCKET"],
+                                                      Prefix="observations/solar-wind/")
+        self.assertEqual(archived["KeyCount"], 1)
+
     def test_replay_recovers_when_database_write_fails_after_archive(self):
         fail = ClientError({"Error": {"Code": "InternalServerError", "Message": "synthetic"}},
                            "TransactWriteItems")

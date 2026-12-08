@@ -14,7 +14,7 @@ from backend.operations import NAMESPACE, dispatch
 from local_services import ARCHIVE, create_services
 
 
-def dashboard_html(items):
+def dashboard_html(items, solar_wind):
     archived = boto3.client("s3").list_objects_v2(Bucket=ARCHIVE)["KeyCount"]
     metrics = boto3.client("cloudwatch").list_metrics(Namespace=NAMESPACE)["Metrics"]
     rows = "".join(
@@ -24,6 +24,12 @@ def dashboard_html(items):
         f'<td><span class="{"storm" if row["kp"] >= 5 else "normal"}">'
         f'{"Storm threshold" if row["kp"] >= 5 else "Below threshold"}</span></td></tr>'
         for row in items
+    )
+    wind_rows = "".join(
+        f'<tr><td>{datetime.fromisoformat(row["observed_at"]):%b %d, %H:%M} UTC</td>'
+        f'<td>{row["speed_km_s"]:.0f}</td><td>{row["density_cm3"]:.1f}</td>'
+        f'<td>{row["temperature_k"]:,.0f}</td></tr>'
+        for row in solar_wind
     )
     peak = max((row["kp"] for row in items), default=0)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -43,32 +49,37 @@ dt{{color:var(--muted)}}dd{{font-size:2.1rem;font-weight:700;margin:0}}
 table{{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums;font-size:.95rem;margin-top:.6rem}}
 th,td{{padding:.65rem .35rem;border-bottom:1px solid var(--line)}}
 th{{color:var(--muted)}} .storm{{color:#ffd483;font-weight:650}} .normal{{color:var(--accent)}}
-a{{color:var(--accent)}} footer{{margin-top:1rem}}
+section + section{{margin-top:1rem}} a{{color:var(--accent)}} footer{{margin-top:1rem}}
 @media(max-width:550px){{main{{padding:1.5rem .9rem}}.cards{{gap:.45rem;margin:1.2rem 0}}
 .cards div,section{{padding:.65rem}}dt,table{{font-size:.77rem}}dd{{font-size:1.55rem}}}}
 </style></head><body><main>
 <header><span class="label">LOCAL DEMO · SYNTHETIC OBSERVATIONS</span>
 <h1>Space Weather Dashboard</h1>
-<p>Track planetary Kp readings. Values at or above 5 qualify for a geomagnetic storm alert.</p></header>
+<p>Track planetary Kp and solar wind plasma readings. Kp values at or above 5 qualify for a geomagnetic storm alert.</p></header>
 <dl class="cards"><div><dt>Peak Kp</dt><dd>{peak:.2f}</dd></div>
 <div><dt>Archived readings</dt><dd>{archived}</dd></div>
 <div><dt>Metric series</dt><dd>{len(metrics)}</dd></div></dl>
 <section aria-labelledby="reading-title"><h2 id="reading-title">Recent observations</h2>
 <table><thead><tr><th scope="col">Observed</th><th scope="col">Feed format</th>
 <th scope="col">Kp</th><th scope="col">Alert threshold</th></tr></thead><tbody>{rows}</tbody></table></section>
-<footer class="subtle"><a href="/observations">View observations JSON</a> · AWS service calls are simulated with Moto.</footer>
+<section aria-labelledby="wind-title"><h2 id="wind-title">Solar wind plasma</h2>
+<table><thead><tr><th scope="col">Observed</th><th scope="col">Speed (km/s)</th>
+<th scope="col">Density (cm⁻³)</th><th scope="col">Temperature (K)</th></tr></thead><tbody>{wind_rows}</tbody></table></section>
+<footer class="subtle"><a href="/observations">Kp JSON</a> · <a href="/solar-wind">Solar wind JSON</a> · AWS service calls are simulated with Moto.</footer>
 </main></body></html>"""
 
 
 class Dashboard(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in {"/", "/observations"}:
+        if self.path not in {"/", "/observations", "/solar-wind"}:
             self.send_error(404)
             return
-        payload = weather.latest({}, None)["body"]
+        read = weather.latest_solar_wind if self.path == "/solar-wind" else weather.latest
+        payload = read({}, None)["body"]
         content_type = "application/json"
         if self.path == "/":
-            payload = dashboard_html(json.loads(payload))
+            wind = json.loads(weather.latest_solar_wind({}, None)["body"])
+            payload = dashboard_html(json.loads(payload), wind)
             content_type = "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -86,6 +97,13 @@ if __name__ == "__main__":
         with patch.dict(os.environ, {**settings, "NASA_API_KEY": ""}):
             with patch.object(weather, "fetch_json", return_value=feed):
                 weather.ingest({}, None)
+            plasma = [
+                {"time_tag": (now - timedelta(minutes=index * 15)).isoformat(), "active": True,
+                 "proton_density": str(5.1 + index), "proton_speed": str(485 - index * 17),
+                 "proton_temperature": str(59100 - index * 3200)} for index in range(3)
+            ]
+            with patch.object(weather, "fetch_json", return_value=plasma):
+                weather.ingest_solar_wind({}, None)
             dispatch({}, None)
             with HTTPServer(("127.0.0.1", 3001), Dashboard) as server:
                 server.serve_forever()
