@@ -1,2 +1,2 @@
 boto3>=1.35,<2
-moto[dynamodb,sns]>=5,<6
+moto[cloudwatch,dynamodb,s3,sns,sqs]>=5,<6

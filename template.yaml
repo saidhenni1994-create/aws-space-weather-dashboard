@@ -27,8 +27,65 @@ Resources:
       TimeToLiveSpecification:
         AttributeName: expires_at
         Enabled: true
+  Archive:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireObservations
+            Prefix: observations/
+            Status: Enabled
+            ExpirationInDays: 90
   Alerts:
     Type: AWS::SNS::Topic
+    Properties:
+      FifoTopic: true
+  AlertQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  SubscriptionDeadLetters:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  AlertQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref AlertQueue, !Ref SubscriptionDeadLetters]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: [!GetAtt AlertQueue.Arn, !GetAtt SubscriptionDeadLetters.Arn]
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref Alerts
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: AlertQueuePolicy
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref Alerts
+      Endpoint: !GetAtt AlertQueue.Arn
+      RawMessageDelivery: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt SubscriptionDeadLetters.Arn
   WeatherApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -41,20 +98,135 @@ Resources:
       Handler: weather.ingest
       Environment:
         Variables:
-          ALERT_TOPIC: !Ref Alerts
+          ARCHIVE_BUCKET: !Ref Archive
       Policies:
         - Statement:
             - Effect: Allow
               Action: dynamodb:PutItem
               Resource: !GetAtt Observations.Arn
             - Effect: Allow
-              Action: sns:Publish
-              Resource: !Ref Alerts
+              Action: s3:PutObject
+              Resource: !Sub '${Archive.Arn}/observations/*'
+            - Effect: Allow
+              Action: cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: SpaceWeather
       Events:
         Poll:
           Type: Schedule
           Properties:
             Schedule: rate(15 minutes)
+  Dispatch:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: operations.dispatch
+      Timeout: 45
+      Environment:
+        Variables:
+          ALERT_TOPIC: !Ref Alerts
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:Query, dynamodb:UpdateItem]
+              Resource: !GetAtt Observations.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref Alerts
+            - Effect: Allow
+              Action: cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: SpaceWeather
+      Events:
+        Deliver:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+  MetricsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardBody: !Sub |
+        {"widgets":[
+          {"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{
+            "title":"Ingestion activity","region":"${AWS::Region}","stat":"Sum","period":900,
+            "metrics":[["SpaceWeather","ObservationsWritten","Operation","Ingest"],
+                       [".","Errors",".","."]]}},
+          {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{
+            "title":"Alert dispatch","region":"${AWS::Region}","stat":"Sum","period":300,
+            "metrics":[["SpaceWeather","AlertsPublished","Operation","Dispatch"],
+                       [".","AlertPublishFailures",".","."],[ ".","DueAlerts",".","."]]}},
+          {"type":"metric","x":0,"y":6,"width":12,"height":6,"properties":{
+            "title":"Invocation duration","region":"${AWS::Region}","stat":"Maximum","period":300,
+            "metrics":[["SpaceWeather","DurationMs","Operation","Ingest"],[".",".",".","Dispatch"]]}},
+          {"type":"metric","x":12,"y":6,"width":12,"height":6,"properties":{
+            "title":"Alert queue age and dead letters","region":"${AWS::Region}","period":300,
+            "metrics":[["AWS/SQS","ApproximateAgeOfOldestMessage","QueueName","${AlertQueue.QueueName}"],
+                       [".","ApproximateNumberOfMessagesVisible",".","${SubscriptionDeadLetters.QueueName}"]]}}
+        ]}
+  PublishFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The scheduled dispatcher could not publish one or more alerts.
+      Namespace: SpaceWeather
+      MetricName: AlertPublishFailures
+      Dimensions:
+        - Name: Operation
+          Value: Dispatch
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  IngestionFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Ingestion raised an error or stopped emitting its heartbeat.
+      Namespace: SpaceWeather
+      MetricName: Errors
+      Dimensions:
+        - Name: Operation
+          Value: Ingest
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+  DispatcherHealthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The dispatcher raised errors or stopped emitting its heartbeat.
+      Namespace: SpaceWeather
+      MetricName: Errors
+      Dimensions:
+        - Name: Operation
+          Value: Dispatch
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: SNS could not deliver an alert to its SQS subscription.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt SubscriptionDeadLetters.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
   Read:
     Type: AWS::Serverless::Function
     Properties:

@@ -1,6 +1,5 @@
 """Normalize fixed public feeds and persist a bounded set of observations."""
 import json
-import logging
 import os
 from urllib.parse import urlencode
 from datetime import datetime, timezone
@@ -9,11 +8,13 @@ from urllib.request import urlopen
 
 import boto3
 from boto3.dynamodb.conditions import Key
-from botocore.exceptions import ClientError
+try:
+    from .operations import archive_observation, monitored, persist_observation
+except ImportError:  # Lambda loads weather as a top-level module.
+    from operations import archive_observation, monitored, persist_observation
 
 NOAA = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
 NASA = "https://api.nasa.gov/DONKI/GST"
-logger = logging.getLogger(__name__)
 
 
 def fetch_json(url):
@@ -54,30 +55,21 @@ def observations(noaa, nasa):
             yield normalize(sample["observedTime"], sample["kpIndex"], "NASA")
 
 
+@monitored("Ingest")
 def ingest(event, context):
     table = boto3.resource("dynamodb").Table(os.environ["WEATHER_TABLE"])
     nasa_key = os.environ.get("NASA_API_KEY")
     nasa = fetch_json(NASA + "?" + urlencode({"api_key": nasa_key})) if nasa_key else []
     now = datetime.now(timezone.utc).timestamp()
     items = sorted(observations(fetch_json(NOAA), nasa), key=lambda item: item["id"])[-50:]
-    written = 0
+    metrics = {"ObservationsWritten": 0, "ObservationsProcessed": 0}
     for item in items:
         if item["expires_at"] <= now:
             continue
-        try:
-            table.put_item(Item=item, ConditionExpression="attribute_not_exists(id)")
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-                raise
-            continue
-        written += 1
-        topic = os.environ.get("ALERT_TOPIC")
-        if item["kp"] >= 5 and topic:
-            boto3.client("sns").publish(
-                TopicArn=topic, Message=f'{item["source"]} Kp {item["kp"]} at {item["observed_at"]}'
-            )
-    logger.info("Persisted %d space weather observations", written)
-    return {"written": written}
+        archive_observation(item)
+        metrics["ObservationsProcessed"] += 1
+        metrics["ObservationsWritten"] += persist_observation(table, item)
+    return metrics
 
 
 def latest(event, context):
