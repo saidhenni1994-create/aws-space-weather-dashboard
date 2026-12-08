@@ -179,14 +179,15 @@ Resources:
           {"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{
             "title":"Ingestion activity","region":"${AWS::Region}","stat":"Sum","period":900,
             "metrics":[["SpaceWeather","ObservationsWritten","Operation","Ingest"],
-                       [".","Errors",".","."]]}},
+                       [".","ObservationsWritten",".","SolarWind"],
+                       [".","Errors",".","Ingest"],[".","Errors",".","SolarWind"]]}},
           {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{
             "title":"Alert dispatch","region":"${AWS::Region}","stat":"Sum","period":300,
             "metrics":[["SpaceWeather","AlertsPublished","Operation","Dispatch"],
                        [".","AlertPublishFailures",".","."],[ ".","DueAlerts",".","."]]}},
           {"type":"metric","x":0,"y":6,"width":12,"height":6,"properties":{
             "title":"Invocation duration","region":"${AWS::Region}","stat":"Maximum","period":300,
-            "metrics":[["SpaceWeather","DurationMs","Operation","Ingest"],[".",".",".","Dispatch"]]}},
+            "metrics":[["SpaceWeather","DurationMs","Operation","Ingest"],[".",".",".","SolarWind"],[".",".",".","Dispatch"]]}},
           {"type":"metric","x":12,"y":6,"width":12,"height":6,"properties":{
             "title":"Alert queue age and dead letters","region":"${AWS::Region}","period":300,
             "metrics":[["AWS/SQS","ApproximateAgeOfOldestMessage","QueueName","${AlertQueue.QueueName}"],
